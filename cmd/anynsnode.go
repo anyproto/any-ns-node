@@ -504,8 +504,8 @@ func clientGetOperation(ctx context.Context, client nsclient.AnyNsClientService)
 
 func BootstrapClient(a *app.App) {
 	a.Register(account.New()).
-		Register(nodeconf.New()).
 		Register(nodeconfstore.New()).
+		Register(nodeconf.New()).
 		Register(nodeconfsource.New()).
 		Register(coordinatorclient.New()).
 		Register(pool.New()).
@@ -521,8 +521,8 @@ func BootstrapServer(a *app.App) {
 	a.Register(account.New()).
 		Register(contracts.New()).
 		Register(metric.New()).
-		Register(nodeconf.New()).
 		Register(nodeconfstore.New()).
+		Register(nodeconf.New()).
 		Register(nodeconfsource.New()).
 		Register(coordinatorclient.New()).
 		Register(alchemysdk.New()).

@@ -12,12 +12,14 @@ import (
 	"github.com/anyproto/any-sync/app"
 	"github.com/anyproto/any-sync/net/rpc/rpctest"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zeebo/assert"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 	"go.uber.org/mock/gomock"
 )
+
+const testNonceDB = "any-ns-test-nonce"
 
 var ctx = context.Background()
 
@@ -30,7 +32,7 @@ func TestNonceManager_GetCurrentNonce(t *testing.T) {
 		uri := "mongodb://localhost:27017"
 		client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
 		require.NoError(t, err)
-		coll := client.Database("any-ns").Collection("nonce")
+		coll := client.Database(testNonceDB).Collection("nonce")
 
 		dbItem := &NonceDbItem{
 			Address: "0x10d5B0e279E5E4c1d1Df5F57DFB7E84813920a51",
@@ -100,7 +102,7 @@ func TestNonceManager_SaveNonce(t *testing.T) {
 		uri := "mongodb://localhost:27017"
 		client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
 		require.NoError(t, err)
-		coll := client.Database("any-ns").Collection("nonce")
+		coll := client.Database(testNonceDB).Collection("nonce")
 
 		// get from DB
 		newNonce, err := fx.SaveNonce(common.HexToAddress("0x10d5B0e279E5E4c1d1Df5F57DFB7E84813920a51"), 18)
@@ -147,7 +149,7 @@ func newFixture(t *testing.T, nonceOverride uint64) *fixture {
 
 	fx.config.Mongo = config.Mongo{
 		Connect:  "mongodb://localhost:27017",
-		Database: "any-ns",
+		Database: testNonceDB,
 	}
 
 	fx.config.Nonce = config.Nonce{
@@ -183,8 +185,7 @@ func newFixture(t *testing.T, nonceOverride uint64) *fixture {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
 	require.NoError(t, err)
 
-	// drop database any-ns
-	err = client.Database("any-ns").Drop(ctx)
+	err = client.Database(testNonceDB).Drop(ctx)
 	if err != nil {
 		// sleep 1 second
 		time.Sleep(1 * time.Second)
