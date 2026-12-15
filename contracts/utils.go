@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	// ValidateLabels must stay enabled so StrictDomainName and disallowed-rune checks run on Unicode >= 16.
+	// ValidateLabels must stay enabled so StrictDomainName and disallowed-rune checks run on Go 1.27+ (Unicode >= 16).
 	pStrict = idna.New(
 		idna.MapForLookup(),
 		idna.ValidateLabels(true),
