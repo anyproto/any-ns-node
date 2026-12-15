@@ -7,6 +7,7 @@ import (
 	"github.com/anyproto/any-sync/metric"
 	"github.com/anyproto/any-sync/net/rpc"
 	"github.com/anyproto/any-sync/net/rpc/limiter"
+	"github.com/anyproto/any-sync/net/secureservice"
 	"github.com/anyproto/any-sync/net/transport/quic"
 	"github.com/anyproto/any-sync/net/transport/yamux"
 
@@ -48,6 +49,7 @@ type Config struct {
 	Queue            Queue                  `yaml:"queue"`
 	Limiter          limiter.Config         `yaml:"limiter"`
 	Sentry           Sentry                 `yaml:"sentry"`
+	Secure           secureservice.Config   `yaml:"secure"`
 	// use mongo cache to read data from
 	ReadFromCache bool `yaml:"readFromCache"`
 
@@ -119,4 +121,8 @@ func (c *Config) GetLimiterConf() limiter.Config {
 
 func (c *Config) GetSentry() Sentry {
 	return c.Sentry
+}
+
+func (c *Config) GetSecureService() secureservice.Config {
+	return c.Secure
 }

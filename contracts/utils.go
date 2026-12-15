@@ -19,8 +19,15 @@ import (
 )
 
 var (
-	// p       = idna.New(idna.MapForLookup(), idna.ValidateLabels(false), idna.CheckHyphens(false), idna.StrictDomainName(false), idna.Transitional(false))
-	pStrict = idna.New(idna.MapForLookup(), idna.ValidateLabels(false), idna.CheckHyphens(false), idna.StrictDomainName(true), idna.Transitional(false))
+	// ValidateLabels must stay enabled so StrictDomainName and disallowed-rune checks run on Unicode >= 16.
+	pStrict = idna.New(
+		idna.MapForLookup(),
+		idna.ValidateLabels(true),
+		idna.CheckHyphens(false),
+		idna.CheckJoiners(false),
+		idna.StrictDomainName(true),
+		idna.Transitional(false),
+	)
 )
 
 const MAX_NAME_LENGTH = 100
