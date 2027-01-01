@@ -857,192 +857,109 @@ func TestAnynsRpc_VerifyAnyIdentity(t *testing.T) {
 }
 
 func TestAnynsRpc_CreateUserOperation(t *testing.T) {
-	t.Run("fail if wrong signature", func(t *testing.T) {
-		fx := newFixture(t, "")
-		defer fx.finish(t)
+	signingKey, identity, err := crypto.GenerateRandomEd25519KeyPair()
+	require.NoError(t, err)
+	otherSigningKey, otherIdentity, err := crypto.GenerateRandomEd25519KeyPair()
+	require.NoError(t, err)
+	identityBytes, err := identity.Marshall()
+	require.NoError(t, err)
+	pctx := peer.CtxWithIdentity(context.Background(), identityBytes)
 
-		// 1 - enable user
-		owner := common.HexToAddress("0x10d5B0e279E5E4c1d1Df5F57DFB7E84813920a51")
+	owner := common.HexToAddress("0x00000000000000000000000000000000000000a1")
+	operationContext := []byte("operation context")
+	operationSignature := []byte("operation signature")
+	tests := []struct {
+		name        string
+		ownerAnyID  string
+		ownerEth    string
+		signingKey  crypto.PrivKey
+		ownerError  error
+		quotaError  error
+		submitError error
+		wantError   string
+	}{
+		{
+			name: "invalid Anytype signature", ownerAnyID: identity.Account(),
+			ownerEth: owner.Hex(), signingKey: otherSigningKey, wantError: "wrong Anytype signature",
+		},
+		{
+			name: "different Anytype owner", ownerAnyID: otherIdentity.Account(),
+			ownerEth: owner.Hex(), signingKey: signingKey, wantError: "operation owner does not match authenticated Anytype identity",
+		},
+		{
+			name: "empty Anytype owner", ownerEth: owner.Hex(), signingKey: signingKey,
+			wantError: "operation owner does not match authenticated Anytype identity",
+		},
+		{
+			name: "oversized Ethereum address", ownerAnyID: identity.Account(),
+			ownerEth: "0xaa" + hex.EncodeToString(owner.Bytes()), signingKey: signingKey, wantError: "invalid owner ETH address",
+		},
+		{
+			name: "different Ethereum owner", ownerAnyID: identity.Account(),
+			ownerEth: owner.Hex(), signingKey: signingKey,
+			ownerError: errors.New("invalid Ethereum authorization"), wantError: "invalid user operation owner",
+		},
+		{
+			name: "different whitelist owner", ownerAnyID: identity.Account(),
+			ownerEth: owner.Hex(), signingKey: signingKey,
+			quotaError: errors.New("AnyID does not match"), wantError: "failed to get operations count",
+		},
+		{
+			name: "failed submission", ownerAnyID: identity.Account(),
+			ownerEth: owner.Hex(), signingKey: signingKey,
+			submitError: errors.New("bundler rejected operation"), wantError: "failed to send user operation",
+		},
+		{
+			name: "authenticated account address", ownerAnyID: identity.Account(),
+			ownerEth: strings.ToLower(owner.Hex()), signingKey: signingKey,
+		},
+		{
+			name: "authenticated legacy peer ID", ownerAnyID: identity.PeerId(),
+			ownerEth: owner.Hex(), signingKey: signingKey,
+		},
+	}
 
-		AnytypeID := "A5k2d9sFZw84yisTxRnz2bPRd1YPfVfhxqymZ6yESprFTG65"
-		// sign with WRONG key here
-		SignKeyBad := "3MFdA66xRw9PbCWlfa620980P4QccXehFlABnyJ/tfwHbtBVHt+KWuXOfyWSF63Ngi70m+gcWtPAcW5fxCwgVg=="
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newFixture(t, "")
+			defer fx.finish(t)
 
-		var cuor nsp.CreateUserOperationRequest
+			request := nsp.CreateUserOperationRequest{
+				OwnerAnyID: tt.ownerAnyID, OwnerEthAddress: tt.ownerEth,
+				Context: operationContext, SignedData: operationSignature,
+			}
+			payload, err := request.MarshalVT()
+			require.NoError(t, err)
+			signature, err := tt.signingKey.Sign(payload)
+			require.NoError(t, err)
 
-		// from string to []byte
-		data, err := hex.DecodeString("1234")
-		cuor.Data = data
-		assert.NoError(t, err)
-		cuor.SignedData, err = hex.DecodeString("1234")
-		assert.NoError(t, err)
-		cuor.Context, err = hex.DecodeString("1234")
-		assert.NoError(t, err)
+			var calls []any
+			switch tt.wantError {
+			case "wrong Anytype signature", "operation owner does not match authenticated Anytype identity", "invalid owner ETH address":
+				// No wallet verification, quota reads, or operation submission is allowed.
+			default:
+				calls = append(calls, fx.aa.EXPECT().VerifyUserOperationOwner(pctx, owner, operationContext, operationSignature).Return(tt.ownerError))
+				if tt.ownerError == nil {
+					calls = append(calls, fx.db.EXPECT().GetUserOperationsCount(pctx, owner, tt.ownerAnyID).Return(uint64(1), tt.quotaError))
+				}
+				if tt.ownerError == nil && tt.quotaError == nil {
+					calls = append(calls, fx.aa.EXPECT().SendUserOperation(pctx, operationContext, operationSignature).Return("123", tt.submitError))
+				}
+				if tt.wantError == "" {
+					calls = append(calls,
+						fx.db.EXPECT().DecreaseUserOperationsCount(pctx, owner).Return(nil),
+						fx.db.EXPECT().SaveOperation(pctx, "123", request).Return(nil),
+					)
+				}
+			}
+			gomock.InOrder(calls...)
 
-		cuor.OwnerEthAddress = owner.Hex()
-
-		// OwnerAnyID in string format
-		cuor.OwnerAnyID = AnytypeID
-
-		marshalled, err := cuor.MarshalVT()
-		assert.NoError(t, err)
-
-		var cuor_signed nsp.CreateUserOperationRequestSigned
-		cuor_signed.Payload = marshalled
-
-		wrongKey, err := crypto.DecodeKeyFromString(
-			SignKeyBad,
-			crypto.UnmarshalEd25519PrivateKey,
-			nil)
-		assert.NoError(t, err)
-
-		cuor_signed.Signature, err = wrongKey.Sign(cuor_signed.Payload)
-		assert.NoError(t, err)
-
-		// let's go
-		identityStr := "A5k2d9sFZw84yisTxRnz2bPRd1YPfVfhxqymZ6yESprFTG65"
-		identityBytes, err := crypto.DecodeBytesFromString(identityStr)
-		assert.NoError(t, err)
-		pctx := peer.CtxWithIdentity(context.Background(), identityBytes)
-
-		_, err = fx.CreateUserOperation(pctx, &cuor_signed)
-		assert.Error(t, err)
-	})
-
-	t.Run("fail if SendUserOperation failed", func(t *testing.T) {
-		fx := newFixture(t, "")
-		defer fx.finish(t)
-
-		// 1 - enable user
-		owner := common.HexToAddress("0x10d5B0e279E5E4c1d1Df5F57DFB7E84813920a51")
-
-		AnytypeID := "A5k2d9sFZw84yisTxRnz2bPRd1YPfVfhxqymZ6yESprFTG65"
-		//PeerId := "12D3KooWA8EXV3KjBxEU5EnsPfneLx84vMWAtTBQBeyooN82KSuS"
-		PeerKey := "psqF8Rj52Ci6gsUl5ttwBVhINTP8Yowc2hea73MeFm4Ek9AxedYSB4+r7DYCclDL4WmLggj2caNapFUmsMtn5Q=="
-		//SignKey := "3MFdA66xRw9PbCWlfa620980P4QccXehFlABnyJ/tfwHbtBVHt+KWuXOfyWSF63Ngi70m+gcWtPAcW5fxCwgVg=="
-
-		fx.db.EXPECT().GetUserOperationsCount(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, owner common.Address, ownerAnyID string) (uint64, error) {
-			return 1, nil
+			_, err = fx.CreateUserOperation(pctx, &nsp.CreateUserOperationRequestSigned{Payload: payload, Signature: signature})
+			if tt.wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tt.wantError)
+			}
 		})
-
-		var cuor nsp.CreateUserOperationRequest
-		// from string to []byte
-		data, err := hex.DecodeString("1234")
-		cuor.Data = data
-		assert.NoError(t, err)
-		cuor.SignedData, err = hex.DecodeString("1234")
-		assert.NoError(t, err)
-		cuor.Context, err = hex.DecodeString("1234")
-		assert.NoError(t, err)
-
-		cuor.OwnerEthAddress = owner.Hex()
-
-		// OwnerAnyID
-		decodedPeerKey, err := crypto.DecodeKeyFromString(
-			PeerKey,
-			crypto.UnmarshalEd25519PrivateKey,
-			nil)
-		assert.NoError(t, err)
-
-		// OwnerAnyID in string format
-		cuor.OwnerAnyID = AnytypeID
-
-		marshalled, err := cuor.MarshalVT()
-		assert.NoError(t, err)
-
-		var cuor_signed nsp.CreateUserOperationRequestSigned
-		cuor_signed.Payload = marshalled
-
-		cuor_signed.Signature, err = decodedPeerKey.Sign(cuor_signed.Payload)
-		assert.NoError(t, err)
-
-		fx.aa.EXPECT().SendUserOperation(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx interface{}, x interface{}, y interface{}) (operationID string, err error) {
-			return "", errors.New("Bad error. Youre doomed")
-		})
-
-		// let's go
-		// let's go
-		identityStr := "A5k2d9sFZw84yisTxRnz2bPRd1YPfVfhxqymZ6yESprFTG65"
-		identityBytes, err := crypto.DecodeBytesFromString(identityStr)
-		assert.NoError(t, err)
-		pctx := peer.CtxWithIdentity(context.Background(), identityBytes)
-
-		_, err = fx.CreateUserOperation(pctx, &cuor_signed)
-		assert.Error(t, err)
-	})
-
-	t.Run("success", func(t *testing.T) {
-		fx := newFixture(t, "")
-		defer fx.finish(t)
-
-		// 1 - enable user
-		owner := common.HexToAddress("0x10d5B0e279E5E4c1d1Df5F57DFB7E84813920a51")
-
-		AnytypeID := "A5k2d9sFZw84yisTxRnz2bPRd1YPfVfhxqymZ6yESprFTG65"
-		//PeerId := "12D3KooWA8EXV3KjBxEU5EnsPfneLx84vMWAtTBQBeyooN82KSuS"
-		PeerKey := "psqF8Rj52Ci6gsUl5ttwBVhINTP8Yowc2hea73MeFm4Ek9AxedYSB4+r7DYCclDL4WmLggj2caNapFUmsMtn5Q=="
-		//SignKey := "3MFdA66xRw9PbCWlfa620980P4QccXehFlABnyJ/tfwHbtBVHt+KWuXOfyWSF63Ngi70m+gcWtPAcW5fxCwgVg=="
-
-		fx.db.EXPECT().GetUserOperationsCount(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, owner common.Address, ownerAnyID string) (uint64, error) {
-			return 1, nil
-		}).MinTimes(1)
-
-		fx.db.EXPECT().DecreaseUserOperationsCount(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, owner common.Address) error {
-			return nil
-		}).MinTimes(1)
-
-		fx.db.EXPECT().SaveOperation(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, operationID string, operation nsp.CreateUserOperationRequest) error {
-			return nil
-		}).MinTimes(1)
-
-		var cuor nsp.CreateUserOperationRequest
-		// from string to []byte
-		data, err := hex.DecodeString("1234")
-		cuor.Data = data
-		assert.NoError(t, err)
-		cuor.SignedData, err = hex.DecodeString("1234")
-		assert.NoError(t, err)
-		cuor.Context, err = hex.DecodeString("1234")
-		assert.NoError(t, err)
-
-		cuor.OwnerEthAddress = owner.Hex()
-
-		// OwnerAnyID
-		decodedPeerKey, err := crypto.DecodeKeyFromString(
-			PeerKey,
-			crypto.UnmarshalEd25519PrivateKey,
-			nil)
-		assert.NoError(t, err)
-
-		//identity, err := decodedPeerKey.GetPublic().Marshall()
-		//assert.NoError(t, err)
-
-		// OwnerAnyID here is in the marshalled format
-		//cuor.OwnerAnyID = string(identity)
-
-		// OwnerAnyID in string format
-		cuor.OwnerAnyID = AnytypeID
-
-		marshalled, err := cuor.MarshalVT()
-		assert.NoError(t, err)
-
-		var cuor_signed nsp.CreateUserOperationRequestSigned
-		cuor_signed.Payload = marshalled
-
-		cuor_signed.Signature, err = decodedPeerKey.Sign(cuor_signed.Payload)
-		assert.NoError(t, err)
-
-		fx.aa.EXPECT().SendUserOperation(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx interface{}, x interface{}, y interface{}) (operationID string, err error) {
-			return "123", nil
-		})
-
-		// let's go
-		identityStr := "A5k2d9sFZw84yisTxRnz2bPRd1YPfVfhxqymZ6yESprFTG65"
-		identityBytes, err := crypto.DecodeBytesFromString(identityStr)
-		assert.NoError(t, err)
-		pctx := peer.CtxWithIdentity(context.Background(), identityBytes)
-
-		_, err = fx.CreateUserOperation(pctx, &cuor_signed)
-		assert.NoError(t, err)
-	})
+	}
 }

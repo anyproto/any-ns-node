@@ -18,7 +18,6 @@ import (
 	"github.com/anyproto/any-sync/net/peer"
 	"github.com/anyproto/any-sync/net/rpc/server"
 	"github.com/anyproto/any-sync/nodeconf"
-	"github.com/anyproto/any-sync/util/crypto"
 	"github.com/ethereum/go-ethereum/common"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
@@ -423,7 +422,7 @@ func (arpc *anynsAARpc) GetDataNameRegisterForSpace(ctx context.Context, in *nsp
 
 // once user got data by using method like GetDataNameRegister, and signed it, now he can create a new operation
 func (arpc *anynsAARpc) CreateUserOperation(ctx context.Context, in *nsp.CreateUserOperationRequestSigned) (*nsp.OperationResponse, error) {
-	userAnyID, err := peer.CtxIdentity(ctx)
+	identity, err := peer.CtxPubKey(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -436,16 +435,28 @@ func (arpc *anynsAARpc) CreateUserOperation(ctx context.Context, in *nsp.CreateU
 		return nil, errors.New("can not unmarshal CreateUserOperationRequest")
 	}
 
-	// 2 - check users's signature
-	err = verification.VerifyAnyIdentity(crypto.EncodeBytesToString(userAnyID), in.Payload, in.Signature)
-	if err != nil {
+	// 2 - authenticate the request and bind the quota to the same owners.
+	valid, err := identity.Verify(in.Payload, in.Signature)
+	if err != nil || !valid {
 		log.Error("wrong Anytype signature", zap.Error(err))
 		return nil, errors.New("wrong Anytype signature")
 	}
 
-	// 3 - check if user has enough operations left
-	// will fail if AnyID was different
-	ops, err := arpc.db.GetUserOperationsCount(ctx, common.HexToAddress(cuor.OwnerEthAddress), cuor.OwnerAnyID)
+	// The whitelist has historically accepted the libp2p PeerID as well as the Anytype address.
+	if cuor.OwnerAnyID != identity.Account() && cuor.OwnerAnyID != identity.PeerId() {
+		return nil, errors.New("operation owner does not match authenticated Anytype identity")
+	}
+	if !common.IsHexAddress(cuor.OwnerEthAddress) {
+		return nil, errors.New("invalid owner ETH address")
+	}
+	owner := common.HexToAddress(cuor.OwnerEthAddress)
+	if err := arpc.aa.VerifyUserOperationOwner(ctx, owner, cuor.Context, cuor.SignedData); err != nil {
+		log.Error("invalid user operation owner", zap.Error(err))
+		return nil, errors.New("invalid user operation owner")
+	}
+
+	// 3 - the admin whitelist must pair this Ethereum owner with the authenticated Anytype identity.
+	ops, err := arpc.db.GetUserOperationsCount(ctx, owner, cuor.OwnerAnyID)
 	if err != nil {
 		log.Error("failed to get operations count", zap.Error(err))
 		return nil, errors.New("failed to get operations count")
@@ -465,7 +476,7 @@ func (arpc *anynsAARpc) CreateUserOperation(ctx context.Context, in *nsp.CreateU
 	}
 
 	// 5 - decrease operations count for that user
-	err = arpc.db.DecreaseUserOperationsCount(ctx, common.HexToAddress(cuor.OwnerEthAddress))
+	err = arpc.db.DecreaseUserOperationsCount(ctx, owner)
 	if err != nil {
 		log.Error("failed to decrease operations count", zap.Error(err))
 		return nil, errors.New("failed to decrease operations count")
