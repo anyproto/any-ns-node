@@ -64,6 +64,9 @@ type AccountAbstractionService interface {
 	GetDataNameRegister(ctx context.Context, in *nsp.NameRegisterRequest) (dataOut []byte, contextData []byte, err error)
 	GetDataNameRegisterForSpace(ctx context.Context, in *nsp.NameRegisterForSpaceRequest) (dataOut []byte, contextData []byte, err error)
 
+	// VerifyUserOperationOwner checks who signed the operation and owns its sending wallet.
+	VerifyUserOperationOwner(ctx context.Context, owner common.Address, contextData, signature []byte) error
+
 	// after data is signed - now you are ready to send it
 	// contextData was received from functions like GetDataNameRegister and should be left intact
 	SendUserOperation(ctx context.Context, contextData []byte, signedByUserData []byte) (operationID string, err error)
@@ -599,8 +602,6 @@ func (aa *anynsAA) SendUserOperation(ctx context.Context, contextData []byte, si
 		log.Error("can not unmarshal JSON", zap.Error(err))
 		return "", err
 	}
-
-	// TODO: check that data is signed by user correctly with Eth private key?
 
 	data, err := aa.alchemy.CreateRequestStep2(requestId, signedByUserData, uo, entryPointAddr)
 	if err != nil {
